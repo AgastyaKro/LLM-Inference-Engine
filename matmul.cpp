@@ -297,6 +297,7 @@ void print_result(
               << gflops << " GFLOP/s\n";
 }
 
+#ifndef MATMUL_NO_BENCHMARK_MAIN
 int main() {
     constexpr int matrix_sizes[] = {512, 1024};
     constexpr int block_sizes[] = {8, 16, 32, 64, 128, 256};
@@ -364,3 +365,4 @@ int main() {
 
     return 0;
 }
+#endif

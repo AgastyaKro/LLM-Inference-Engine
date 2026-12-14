@@ -1,0 +1,34 @@
+Tensor transpose benchmark
+
+Build: c++ -std=c++17 -O3 tests/transpose_benchmark.cpp -o /tmp/transpose_benchmark
+Run: /tmp/transpose_benchmark
+Compiler: Apple LLVM 17.0.0 (clang-1700.0.13.3)
+
+Correctness: 158 contiguous-input cases and the mixed round trip passed.
+
+Medians of 7 trials after warmup. Logical timings average 500000 swaps per trial.
+Physical and copy timings include output allocation. Copy duplicates the backing vector.
+Effective GB/s counts one FP32 read and one FP32 write per element.
+
+Input       Shape          Axes       Physical ms    Logical ns       Copy ms    Physical GB/s     Copy GB/s
+Contiguous  64x64          0,1           0.018000         1.444      0.000250            1.820       131.072
+Contiguous  128x128        0,1           0.077250         1.313      0.002084            1.697        62.894
+Contiguous  256x256        0,1           0.320542         1.311      0.004667            1.636       112.339
+Contiguous  512x512        0,1           1.208083         1.312      0.018042            1.736       116.237
+Contiguous  1024x1024      0,1           5.129000         1.310      0.072917            1.636       115.043
+Contiguous  2048x2048      0,1          24.014167         1.313      0.386209            1.397        86.882
+Contiguous  4096x4096      0,1         177.642834         1.310      2.534584            0.756        52.955
+Contiguous  1023x1023      0,1           4.738041         1.321      0.072833            1.767       114.951
+Contiguous  256x4096       0,1           5.025583         1.316      0.088625            1.669        94.653
+Contiguous  4096x256       0,1           5.564958         1.299      0.073125            1.507       114.716
+Contiguous  32x32x1024     0,1           6.337833         1.316      0.073875            1.324       113.551
+Contiguous  32x32x1024     0,2           6.716375         1.305      0.105708            1.249        79.356
+Contiguous  32x32x1024     1,2           7.180625         1.300      0.073166            1.168       114.652
+Strided     4096x256       0,1           4.496292         1.311      0.073708            1.866       113.809
+
+Row-wise scan of the transposed tensor
+The scan times exclude the transpose. Both scans use the tensor's strides.
+
+Shape                Logical ms     Physical ms
+1024x1024                 1.576           1.097
+2048x2048                 6.371           4.334

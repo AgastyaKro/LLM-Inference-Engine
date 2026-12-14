@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <utility>
+#include <algorithm>
 #define MATMUL_NO_BENCHMARK_MAIN
 #include "matmul.cpp"
 #undef MATMUL_NO_BENCHMARK_MAIN
@@ -24,7 +25,7 @@ struct Tensor {
 
         // TODO 2: Calculate the total number
         // of elements and allocate data.
-        int totalNum = 1;
+        size_t totalNum = 1;
         for (auto dim : shape){
             totalNum *= dim;
         }
@@ -35,9 +36,9 @@ struct Tensor {
         // by working backward through shape.
 
         strides.resize(shape.size());
-        int stride = 1;
-        for (int i = shape.size(); i > 0; i--){
-            int axis = i - 1;
+        size_t stride = 1;
+        for (size_t i = shape.size(); i > 0; i--){
+            size_t axis = i - 1;
             strides[axis] = stride;
             stride *= shape[axis];
         }
@@ -68,7 +69,8 @@ struct Tensor {
         // TODO 1:
         // Calculate the product of new_shape.
 
-        int totalEl = 1;
+
+        size_t totalEl = 1;
         for (auto shape : new_shape){
             totalEl *= shape;
         }
@@ -80,29 +82,34 @@ struct Tensor {
         if (totalEl != data.size())
             throw std::invalid_argument("Not a valid shape");
 
-        // TODO 3:
-        // Update shape.
-        
+        if (!is_contigous()){
+            *this = contiguous();
+        }
+
         shape = new_shape;
 
 
         // TODO 4:
         // Recalculate contiguous strides.
         
-        int stride = 1;
+        size_t stride = 1;
         strides.resize(shape.size());
-        for (int i = shape.size(); i > 0; i--){
-            int axis = i - 1;
+        for (size_t i = shape.size(); i > 0; i--){
+            size_t axis = i - 1;
             strides[axis] = stride;
             stride *= shape[axis];
         }
     }
 
 
-    float& at(
+    const float& at(
         const std::vector<size_t>& indices
-    ) {
+    ) const {
         return data[offset(indices)];
+    }
+
+    float& at(const std::vector<size_t>& indices){
+        return const_cast<float&>(static_cast<const Tensor&>(*this).at(indices));
     }
 
 
@@ -117,7 +124,7 @@ struct Tensor {
             throw std::invalid_argument("Shape sizes are not equal");
         }
 
-        for (int i = 0; i < A.shape.size(); i++){
+        for (size_t i = 0; i < A.shape.size(); i++){
             if (A.shape[i] != B.shape[i]){
                 throw std::invalid_argument("Dimension not equal");
             }
@@ -125,11 +132,13 @@ struct Tensor {
 
         // TODO 2:
         // Create an output tensor with the same shape.
+        Tensor A_contigious = A.contiguous();
+        Tensor B_contigious = B.contiguous();
 
         Tensor C(A.shape);
 
         for (std::size_t i = 0; i < A.data.size(); ++i) {
-            C.data[i] = A.data[i] + B.data[i];
+            C.data[i] = A_contigious.data[i] + B_contigious.data[i];
         }
 
         // TODO 4:
@@ -143,10 +152,11 @@ struct Tensor {
         // TODO 1:
         // Create an output tensor with the same shape as X.
         Tensor C(X.shape);
+        C.strides = X.strides;
 
         // TODO 2:
         // Iterate over every element of X.
-        for (int i = 0; i < X.data.size(); i++){
+        for (size_t i = 0; i < X.data.size(); i++){
             if (X.data[i] <= 0.0f){
                 C.data[i] = 0.0;
             }
@@ -165,6 +175,39 @@ struct Tensor {
         // Return the output tensor.
     }
 
+    bool is_contigous() const{
+        if (data.empty())
+            return true;
+
+        size_t expectedStride = 1;
+
+        for (size_t i = strides.size(); i > 0; i--){
+            size_t axis = i - 1;
+            if (shape[axis] != 1 && strides[axis] != expectedStride){
+                return false;
+            }
+            expectedStride *= shape[axis];
+        }
+        return true;
+    }
+
+    Tensor contiguous() const{
+        if (is_contigous())
+            return *this;
+        Tensor X(shape);
+        vector<size_t> indices(shape.size());
+
+
+        for (size_t i = 0; i < data.size(); i++){
+            for (size_t j = 0; j < shape.size(); j++){
+                indices[j] = (i / strides[j]) % shape[j];
+            }
+
+            X.at(indices) = data[i];
+        }
+
+        return X;
+    }
 
 private:
     Tensor(std::vector<float> values, size_t rows, size_t columns)
@@ -175,6 +218,7 @@ Tensor matmul(
         const Tensor& A,
         const Tensor& B
     ) {
+
         if (A.shape.size() != 2 || B.shape.size() != 2) {
             throw std::invalid_argument("Tensor shapes are not size 2");
         }
@@ -182,10 +226,12 @@ Tensor matmul(
             throw std::invalid_argument("Tensor shapes dont have the same K");
         }
 
+        const Tensor A_contiguous = A.contiguous();
+        const Tensor B_contiguous = B.contiguous();
         const size_t aM = A.shape[0];
         const size_t aK = A.shape[1];
         const size_t bN = B.shape[1];
-        return Tensor(::matmul_multirow(A.data, B.data, aM, aK, bN, 4), aM, bN);
+        return Tensor(::matmul_multirow(A_contiguous.data, B_contiguous.data, aM, aK, bN, 4), aM, bN);
     }
 
 Tensor add_bias(
@@ -224,9 +270,9 @@ Tensor add_bias(
 
         for (size_t r = 0; r < C.shape[0]; r++){
             for (size_t c = 0; c < C.shape[1]; c++){
-                int cIndex = C.offset({r,c});
-                int xIndex = X.offset({r,c});
-                int biasIndex = bias.offset({c});
+                size_t cIndex = C.offset({r,c});
+                size_t xIndex = X.offset({r,c});
+                size_t biasIndex = bias.offset({c});
                 C.data[cIndex] = X.data[xIndex] + bias.data[biasIndex];
             }
         }
@@ -236,6 +282,72 @@ Tensor add_bias(
         // TODO 6:
         // Return the output tensor.
     }
+
+// token_ids by weights[1]
+Tensor embedding(
+    const Tensor& weights,
+    const std::vector<size_t>& token_ids
+) { 
+    if (weights.shape.size() != 2){
+        throw std::invalid_argument("weights not size 2 for embedding");
+    }
+    std::vector<size_t> embeddingDimensions;
+    embeddingDimensions.push_back(token_ids.size());
+    embeddingDimensions.push_back(weights.shape[1]);
+
+    Tensor embedded(embeddingDimensions);
+    for (size_t i = 0; i < token_ids.size(); i++){
+        size_t index = token_ids[i];
+        for (size_t j = 0; j < weights.shape[1]; j++){
+            embedded.at({i,j}) = weights.at({index, j});
+        }
+    }
+
+    return embedded;
+}
+
+Tensor physicalTranspose(const Tensor& X, size_t firstLayerIndex, size_t secondLayerIndex){
+    // flip the layers shape
+    // calculate the new stride
+
+    // phsically change underlying data position accordingly 
+    // shape: 6,3,4 -> stride: 12,4,1
+    // shape: 3,6,4 -> stride: 24,4,1
+
+    // we can use the stride to figure out the new index location
+    // we can go over the X tensor with as many loops as shape dimensions then we can just update to the new locaiton (using new stride)
+    // but how would i make amount of loops depend on shape.size() 
+
+    std::vector<size_t> underlyingShape = X.shape;
+    swap(underlyingShape[firstLayerIndex], underlyingShape[secondLayerIndex]);
+    Tensor Y(underlyingShape);
+
+    vector<size_t> currentValues;
+    currentValues.resize(underlyingShape.size());
+    vector<size_t> newIndex = currentValues;
+
+    for (size_t i = 0; i < X.data.size(); i++){
+        const float& data = X.data[i];
+
+        // get the old index
+        for (size_t j = 0; j < newIndex.size(); j++){
+            newIndex[j] = (i / X.strides[j]) % X.shape[j];
+        }
+        swap(newIndex[firstLayerIndex], newIndex[secondLayerIndex]);
+        // data inserted at new location
+        Y.at(newIndex) = data;
+    }
+
+    return Y;
+
+}
+
+void logicalTranspose(Tensor& X, size_t firstLayerIndex, size_t secondLayerIndex){
+
+    swap(X.shape[firstLayerIndex], X.shape[secondLayerIndex]);
+    swap(X.strides[firstLayerIndex], X.strides[secondLayerIndex]);
+}
+
 
 class Linear{
 public:

@@ -198,6 +198,8 @@ Matrix matmul_multirow(
     int M, int K, int N,
     int row_count
 ) {
+
+    
     switch (row_count) {
         case 1:
             return matmul_reordered(A, B, M, K, N);

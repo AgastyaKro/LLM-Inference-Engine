@@ -1,10 +1,15 @@
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
-#include "../neural-network-inference-engine.cpp"
+#include "../src/model/attention.h"
+#include "../src/model/embedding.h"
+#include "../src/tensor/matmul.h"
+#include "../src/tensor/tensor.h"
 
 namespace {
 int failures = 0;
@@ -33,7 +38,8 @@ Tensor makeTensor(const std::vector<size_t>& shape, const std::vector<float>& va
 }
 
 void checkTensorValues(const Tensor& tensor, const std::vector<size_t>& shape,
-                       const std::vector<float>& expected, const std::string& name) {
+                       const std::vector<float>& expected, const std::string& name,
+                       float tolerance = 0.0f) {
     check(tensor.shape == shape, name + " shape");
     check(tensor.data.size() == expected.size(), name + " element count");
     if (tensor.shape != shape || tensor.data.size() != expected.size()) {
@@ -50,7 +56,10 @@ void checkTensorValues(const Tensor& tensor, const std::vector<size_t>& shape,
         }
         values.push_back(tensor.data.at(tensor.offset(indices)));
     }
-    check(values == expected, name + " values in logical order");
+    check(std::equal(values.begin(), values.end(), expected.begin(),
+                     [tolerance](float value, float reference) {
+                         return value == reference || std::abs(value - reference) <= tolerance;
+                     }), name + " values in logical order");
 }
 
 // Expected shapes and logical values were checked with PyTorch float32 tensors.
@@ -157,6 +166,94 @@ void checkMatmul() {
                       "matmul with both operands transposed");
 }
 
+void checkQkvProjection() {
+    const Tensor input = makeTensor({2, 3}, {1, -2, 3, 4, 0, -1});
+    const Tensor queryWeights = makeTensor({3, 2}, {1, 0, 0, 1, 1, -1});
+    const Tensor keyWeights = makeTensor({3, 2}, {2, -1, -1, 0, 0, 1});
+    const Tensor valueWeights = makeTensor({3, 2}, {0, 2, 1, -1, -1, 2});
+
+    const QKV projected = qkv_projection(input, queryWeights, keyWeights, valueWeights);
+    checkTensorValues(projected.Q, {2, 2}, {4, -5, 3, 1}, "query projection");
+    checkTensorValues(projected.K, {2, 2}, {4, 2, 8, -5}, "key projection");
+    checkTensorValues(projected.V, {2, 2}, {-5, 10, 1, 6}, "value projection");
+
+    Tensor transposedValueWeights = makeTensor({2, 3}, {0, 1, -1, 2, -1, 2});
+    logicalTranspose(transposedValueWeights, 0, 1);
+    const QKV mixedLayouts = qkv_projection(input, queryWeights, keyWeights, transposedValueWeights);
+    checkTensorValues(mixedLayouts.V, {2, 2}, {-5, 10, 1, 6}, "projection with transposed value weights");
+}
+
+void checkSingleHeadAttention() {
+    constexpr float tolerance = 1e-5f;
+    const float masked = -std::numeric_limits<float>::infinity();
+    const Tensor embeddingWeights = makeTensor({4, 3}, {0, 1, 1, -1, 2, 0, 1, 0, 1, 1, 1, 0});
+    const Tensor queryWeights = makeTensor({3, 2}, {1, 0, 0, 1, 1, -1});
+    const Tensor keyWeights = makeTensor({3, 2}, {0, 2, 1, 0, -1, 1});
+    const Tensor valueWeights = makeTensor({3, 3}, {1, 0, 2, 0, -1, 0, 0, 1, 1});
+
+    const Tensor input = embedding(embeddingWeights, {2, 0, 3});
+    checkTensorValues(input, {3, 3}, {1, 0, 1, 0, 1, 1, 1, 1, 0}, "attention input embeddings");
+
+    const QKV projected = qkv_projection(input, queryWeights, keyWeights, valueWeights);
+    checkTensorValues(projected.Q, {3, 2}, {2, -1, 1, 0, 1, 1}, "attention queries");
+    checkTensorValues(projected.K, {3, 2}, {-1, 3, 0, 1, 1, 2}, "attention keys");
+    checkTensorValues(projected.V, {3, 3}, {1, 1, 3, 0, 0, 1, 1, -1, 2}, "attention values");
+
+    // Float32 reference values from PyTorch, including scaled_dot_product_attention with is_causal=True.
+    Tensor scores = attention_scores(projected.Q, projected.K);
+    checkTensorValues(scores, {3, 3}, {-3.5355339f, -0.7071068f, 0.0f,
+                                       -0.7071068f, 0.0f, 0.7071068f,
+                                       1.4142135f, 0.7071068f, 2.1213205f},
+                      "scaled attention scores", tolerance);
+
+    causal_mask(scores);
+    checkTensorValues(scores, {3, 3}, {-3.5355339f, masked, masked,
+                                       -0.7071068f, 0.0f, masked,
+                                       1.4142135f, 0.7071068f, 2.1213205f},
+                      "causal attention scores", tolerance);
+
+    softmax_rows(scores);
+    checkTensorValues(scores, {3, 3}, {1.0f, 0.0f, 0.0f,
+                                       0.3302385f, 0.6697615f, 0.0f,
+                                       0.2839954f, 0.1400292f, 0.5759754f},
+                      "attention probabilities", tolerance);
+    check(scores.at({0, 1}) == 0.0f && scores.at({0, 2}) == 0.0f && scores.at({1, 2}) == 0.0f,
+          "future tokens have exactly zero attention probability");
+
+    const Tensor output = scaled_dot_product_attention(projected.Q, projected.K, projected.V);
+    checkTensorValues(output, {3, 3}, {1.0f, 1.0f, 3.0f,
+                                       0.3302384f, 0.3302384f, 1.6604768f,
+                                       0.8599707f, -0.2919800f, 2.1439662f},
+                      "end-to-end causal single-head attention", tolerance);
+
+    const Tensor prefix = embedding(embeddingWeights, {2, 0});
+    const QKV prefixQkv = qkv_projection(prefix, queryWeights, keyWeights, valueWeights);
+    const Tensor prefixOutput = scaled_dot_product_attention(prefixQkv.Q, prefixQkv.K, prefixQkv.V);
+    checkTensorValues(prefixOutput, {2, 3}, {1.0f, 1.0f, 3.0f,
+                                             0.3302384f, 0.3302384f, 1.6604768f},
+                      "adding a future token preserves earlier attention outputs", tolerance);
+
+    const Tensor firstToken = embedding(embeddingWeights, {2});
+    const QKV firstQkv = qkv_projection(firstToken, queryWeights, keyWeights, valueWeights);
+    checkTensorValues(scaled_dot_product_attention(firstQkv.Q, firstQkv.K, firstQkv.V),
+                      {1, 3}, {1, 1, 3}, "single-token attention returns its projected value");
+
+    try {
+        scaled_dot_product_attention(projected.Q, prefixQkv.K, prefixQkv.V);
+        check(false, "causal attention rejects different query and key token counts");
+    } catch (const std::invalid_argument&) {
+        // Causal self-attention requires matching sequence lengths.
+    }
+}
+
+void checkStableSoftmax() {
+    Tensor scores = makeTensor({2, 3}, {1000, 1001, 1002, -1000, -1001, -1002});
+    softmax_rows(scores);
+    checkTensorValues(scores, {2, 3}, {0.0900306f, 0.2447285f, 0.6652409f,
+                                       0.6652409f, 0.2447285f, 0.0900306f},
+                      "softmax with very large positive and negative logits", 1e-5f);
+}
+
 void checkAdd(const Tensor& transposed) {
     Tensor left = makeTensor({3, 2}, {-1, 4, 2, -5, 0, 6});
     const Tensor right = makeTensor({3, 2}, {10, 20, 30, 40, 50, 60});
@@ -219,6 +316,9 @@ int main() {
     checkContiguity(input, transposed);
     checkTransposedReshape(transposed);
     checkMatmul();
+    checkQkvProjection();
+    checkSingleHeadAttention();
+    checkStableSoftmax();
     checkAdd(transposed);
     checkRelu(input, transposed);
 

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "../neural-network-inference-engine.cpp"
+#include "../src/tensor/tensor.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
